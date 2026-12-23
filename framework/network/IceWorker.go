@@ -14,18 +14,18 @@ import (
 	"time"
 )
 
-// icePacketConn 将 ice.Conn 适配为 net.PacketConn 接口
-type icePacketConn struct {
+// IcePacketConn 将 ice.Conn 适配为 net.PacketConn 接口
+type IcePacketConn struct {
 	*ice.Conn
 }
 
 // NewICEPacketConn 创建 net.PacketConn 包装器
 func NewICEPacketConn(c *ice.Conn) net.PacketConn {
-	return &icePacketConn{Conn: c}
+	return &IcePacketConn{Conn: c}
 }
 
 // ReadFrom 读取数据并返回 ICE 连接的 RemoteAddr
-func (c *icePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+func (c *IcePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, err := c.Conn.Read(p)
 	if err != nil {
 		return 0, nil, err
@@ -34,7 +34,7 @@ func (c *icePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 
 // WriteTo 忽略传入的 addr 参数，直接通过 ICE 连接发送
-func (c *icePacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+func (c *IcePacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	return c.Conn.Write(p)
 }
 
@@ -48,6 +48,7 @@ type IceWorker struct {
 	Stun         []string
 	IceLocalInfo utils.JsonObject
 	Agent        *ice.Agent
+	Transport    *IceTransport
 	IceWorkInterface
 }
 
@@ -64,6 +65,7 @@ func (iw *IceWorker) DetectStunByDefault() (offer string, err error) {
 
 // DetectStun 探测stun服务获取公网ip和端口
 func (iw *IceWorker) DetectStun(portMin, portMax uint16) (offer string, err error) {
+	// 1. 解析 STUN/TURN 地址（stun.ParseURI 替代已废弃的 ice.ParseURL）
 	urls := make([]*stun.URI, 0, len(iw.Stun))
 	for _, s := range iw.Stun {
 		slog.Debug("加入stun地址", slog.String("url", s))
@@ -73,6 +75,8 @@ func (iw *IceWorker) DetectStun(portMin, portMax uint16) (offer string, err erro
 		}
 		urls = append(urls, u)
 	}
+	iw.Transport = NewIceTransport(DSCPEF) //传入高优先级
+	// 2. 用 AgentOption 组装配置
 	opts := []ice.AgentOption{
 		ice.WithNetworkTypes([]ice.NetworkType{ice.NetworkTypeUDP4}),
 		ice.WithUrls(urls),
@@ -80,6 +84,7 @@ func (iw *IceWorker) DetectStun(portMin, portMax uint16) (offer string, err erro
 		//ice.WithNet(&NetTransport{tos: dscpEF}),
 		//不用测试tcp，因为我们只需要udp
 		ice.WithDisableActiveTCP(),
+		ice.WithNet(iw.Transport),
 	}
 	if portMin != 0 && portMax != 0 {
 		opts = append(opts, ice.WithPortRange(portMin, portMax))
@@ -87,11 +92,41 @@ func (iw *IceWorker) DetectStun(portMin, portMax uint16) (offer string, err erro
 			slog.Warn("当端口范围太小时，会导致无法探测公网地址，建议范围不小于5！")
 		}
 	}
+	// 3. 创建 Agent（不再 panic，错误向上返回）
 	iw.Agent, err = ice.NewAgentWithOptions(opts...)
 	if err != nil {
 		return "", fmt.Errorf("创建 ICE Agent 失败: %w", err)
 	}
-	// 2. 收集候选地址 (Candidates)
+	//config := &ice.AgentConfig{
+	//	NetworkTypes: []ice.NetworkType{ice.NetworkTypeUDP4},
+	//	Urls: func() []*ice.URL {
+	//		urls := []*ice.URL{}
+	//		for _, s := range iw.Stun {
+	//			slog.Debug("加入stun地址", slog.String("url", s))
+	//			u, _ := ice.ParseURL(s)
+	//			urls = append(urls, u)
+	//		}
+	//		return urls
+	//	}(),
+	//}
+	//if portMin != 0 && portMax != 0 { //等于0时，不用配置
+	//	config.PortMin = portMin
+	//	config.PortMax = portMax
+	//	//// 显式告知 pion/ice：我的公网 IP 就是这个，不需要 STUN 探测
+	//	//config.NAT1To1IPs = []string{"121.41.228.111"}
+	//	//// 针对 1:1 NAT 环境的 Candidate 类型配置
+	//	//config.NAT1To1IPCandidateType = ice.CandidateTypeHost
+	//	if portMax-portMin < 5 {
+	//		slog.Warn("当端口范围太小时，会导致无法探测公网地址，建议范围不小于5！")
+	//	}
+	//}
+	//
+	//// 1. 创建 pion/ice Agent 配置
+	//iw.Agent, err = ice.NewAgent(config)
+	//if err != nil {
+	//	panic(err)
+	//}
+	//	// 2. 收集候选地址 (Candidates)
 	candidateChan := make(chan ice.Candidate, 10)
 	err = iw.Agent.OnCandidate(func(c ice.Candidate) {
 		if c != nil {

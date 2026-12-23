@@ -240,7 +240,7 @@ func (d *Depacketizer) processAudioPacket(group *FecGroup) {
 		} else { //清除fecPercentage的数据
 			resultData = group.Packets[i].Payload //直接使用原始数据包，实现零拷贝
 		}
-		d.StreamChannel.handleReaderToChannel(group.HeaderSample.Ssrc, bytes.NewReader(resultData), len(resultData))
+		d.StreamChannel.handleReaderToChannel(group.HeaderSample.Ssrc, bytes.NewBuffer(resultData), len(resultData))
 	}
 }
 
@@ -410,7 +410,7 @@ func (d *Depacketizer) Decode() {
 					d.FrameTotalSize += nextGroup.HeaderSample.Total
 					if nextGroup.HeaderSample.BlockIdx == nextGroup.HeaderSample.BlockCount-1 {
 						netBuffer := net.Buffers(d.FrameStreamBuffer)
-						d.StreamChannel.handleNetBufferToChannel(nextGroup.HeaderSample.Ssrc, netBuffer, int(d.FrameTotalSize))
+						d.StreamChannel.handleReaderToChannel(nextGroup.HeaderSample.Ssrc, &netBuffer, int(d.FrameTotalSize))
 					}
 				case FecDepacketizeKeepRtpPacketBlock: //保留block数据，我们只处理group内的数据
 					//同块的数据，header、frameIndex、ssrc、timestamp一样，
@@ -446,9 +446,10 @@ func (d *Depacketizer) Decode() {
 					//	slog.Any("frameIndex-header", nextGroup.HeaderSample.FrameIndex),
 					//	slog.Any("frameIndex", binary.LittleEndian.Uint32(resultData[20:])),
 					//	slog.Any("CurrentFrameIndex", d.CurrentFrameIndex), slog.Any("大小", nextGroup.HeaderSample.Total+VideoHeaderLength))
-					d.StreamChannel.handleNetBufferToChannel(nextGroup.HeaderSample.Ssrc, blockBuffer, int(nextGroup.HeaderSample.Total)+VideoHeaderLength)
+					d.StreamChannel.handleReaderToChannel(nextGroup.HeaderSample.Ssrc, &blockBuffer, int(nextGroup.HeaderSample.Total)+VideoHeaderLength)
 				case FecDepacketizeKeepRtpPacketAndSize:
 					//slog.Debug("执行Fec解包成功，正在执行FecDepacketizeKeepRtpPacketAndSize", slog.Any("groupId", header.GroupIdx))
+
 					for i := 0; i < int(header.DataShards); i++ {
 						//方案1：中间版本的逻辑，需要重建rtp，其实，我们连rtp都不需要重建
 						var resultData []byte
@@ -465,7 +466,7 @@ func (d *Depacketizer) Decode() {
 						}
 						//slog.Debug("正在处理视频数据包", slog.Any("ssrc", nextGroup.HeaderSample.Ssrc), slog.Int("数据长度", len(resultData)),
 						//	slog.Any("内容", resultData))
-						d.StreamChannel.handleReaderToChannel(nextGroup.HeaderSample.Ssrc, bytes.NewReader(resultData), len(resultData))
+						d.StreamChannel.handleReaderToChannel(nextGroup.HeaderSample.Ssrc, bytes.NewBuffer(resultData), len(resultData))
 					}
 				default:
 				}
@@ -483,7 +484,7 @@ func (d *Depacketizer) Decode() {
 					}
 				}
 				//slog.Debug("fec重组了一条数据", slog.Any("frame", frameBuf.String()))
-				d.StreamChannel.handleReaderToChannel(nextGroup.HeaderSample.Ssrc, bytes.NewReader(frameBuf.Bytes()), frameBuf.Len())
+				d.StreamChannel.handleReaderToChannel(nextGroup.HeaderSample.Ssrc, bytes.NewBuffer(frameBuf.Bytes()), frameBuf.Len())
 			}
 			d.DoNextGroup(nextGroup.HeaderSample.BlockCount) //解包成功就直接进入下一帧，免得再接收多余的帧
 		}

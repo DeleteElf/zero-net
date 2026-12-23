@@ -10,7 +10,6 @@ import (
 	"github.com/quic-go/quic-go"
 	"io"
 	"log/slog"
-	"net"
 	"sync"
 	"time"
 )
@@ -29,6 +28,7 @@ type DataStream struct {
 	Size      int
 	Level     FecLevel
 	Reader    io.Reader
+	Index     int
 }
 
 type MessageChannelCallbackFunc func(string, int)
@@ -71,7 +71,7 @@ func NewStreamChannel(id string, index int) *StreamChannel {
 	//	cacheCount = 60
 	//}
 	sc := &StreamChannel{
-		//Channel:       make(chan StreamChannelData, 200), //这边队列会引起数据缓存堆叠，导致鼠标卡顿！
+		//Channel:       make(chan StreamChannelData, 200),
 		DataStreamChannel: make(chan DataStream),
 		ClientId:          id,
 		ChannelId:         index,
@@ -160,7 +160,7 @@ func (sc *StreamChannel) HandleStreamData(stream *quic.Stream) {
 		if sc == nil {
 			return
 		}
-		sc.handleStreamReaderToChannel(bytes.NewReader(buf), size)
+		sc.handleStreamReaderToChannel(bytes.NewBuffer(buf), size)
 	}
 }
 
@@ -271,19 +271,6 @@ func (sc *StreamChannel) handleReaderToChannel(ssrc uint8, r io.Reader, size int
 			Ssrc:      ssrc,
 			Level:     sc.Level,
 			Reader:    r,
-		}
-	}
-}
-func (sc *StreamChannel) handleNetBufferToChannel(ssrc uint8, b net.Buffers, size int) {
-	if sc.DataStreamChannel != nil {
-		sc.DataStreamChannel <- DataStream{
-			ClientId:  sc.ClientId,
-			ChannelId: sc.ChannelId,
-			Offset:    0,
-			Size:      size,
-			Ssrc:      ssrc,
-			Level:     sc.Level,
-			Reader:    &b,
 		}
 	}
 }

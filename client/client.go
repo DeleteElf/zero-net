@@ -80,9 +80,9 @@ func (cli *Client) Connect(channelCount int, networkType string, onDisconnect ne
 		slog.Error("解析服务端地址失败", slog.Any("err", err))
 		return err
 	}
-	return cli.ConnectToNet(channelCount, netConn, netAddr, onDisconnect)
+	return cli.ConnectToNet(channelCount, netConn, netAddr, onDisconnect, true)
 }
-func (cli *Client) ConnectToNet(channelCount int, conn net.PacketConn, addr net.Addr, onDisconnect network.SocketCallbackFunc) error {
+func (cli *Client) ConnectToNet(channelCount int, conn net.PacketConn, addr net.Addr, onDisconnect network.SocketCallbackFunc, enableDSCP bool) error {
 	if cli.Socket != nil {
 		return errors.New("当前客户端已经连接！")
 	}
@@ -90,11 +90,13 @@ func (cli *Client) ConnectToNet(channelCount int, conn net.PacketConn, addr net.
 		cli.NetConn = conn
 	}
 	cli.serverAddr = addr
-	err := cli.SetDSCP(conn, 46)
-	if err != nil {
-		return err
+	if enableDSCP {
+		_, err := cli.SetDSCP(conn, network.DSCPEF)
+		if err != nil {
+			return err
+		}
+		slog.Debug("正在远程连接", slog.Any("ServerAddress", cli.serverAddr))
 	}
-	slog.Debug("正在远程连接", slog.Any("ServerAddress", cli.serverAddr))
 	tr := &quic.Transport{
 		Conn: cli.NetConn,
 	}

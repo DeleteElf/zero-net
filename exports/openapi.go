@@ -20,6 +20,7 @@ import (
 	"github.com/DeleteElf/zero-net/websocket"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"reflect"
 	"strings"
@@ -231,7 +232,7 @@ func ClientConnect(channelCount C.int, config *C.NetworkData) C.int {
 				if onDisConnected != nil {
 					C.callMessageCallback(onDisConnected, C.CString(sock.Id))
 				}
-			})
+			}, true)
 			if err != nil {
 				slog.Debug("网络连接发生错误...", slog.Any("err", err))
 				return C.Error
@@ -277,7 +278,7 @@ func ClientConnect(channelCount C.int, config *C.NetworkData) C.int {
 						if onDisConnected != nil {
 							C.callMessageCallback(onDisConnected, C.CString(sock.Id))
 						}
-					})
+					}, true)
 					if err != nil {
 						slog.Error("客户端穿墙连接失败", slog.Any("err", err))
 						return C.Error
@@ -338,24 +339,56 @@ func socketChannelReceive(ctx framework.Closeable, socket *network.Socket, chann
 		copySize = min(copySize, bufferMaxSize) //修改成根据缓冲区大小来读取数据
 	}
 	if copySize > 0 {
-		if bufferMaxSize > 0 && data.ptr != nil { //将数据写入c++的byte[]中
-			//方案1
-			goBuf := unsafe.Slice((*byte)(unsafe.Pointer(data.ptr)), copySize)
-			_, err := io.ReadFull(stream.Reader, goBuf)
-			//slog.Debug("正在读取数据包", slog.Any("读取的长度", size), slog.Any("内容", goBuf))
-			if err != nil && err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) {
-				return C.ErrorBuffer // 读取失败
-			}
-			//方案2
-			//buffer, _ := io.ReadAll(stream.Reader)
-			//C.memcpy(unsafe.Pointer(data.ptr), unsafe.Pointer(&buffer[0]), C.size_t(copySize))
-
-		} else { //将整个数据提交给c++
-			buffer, err := io.ReadAll(stream.Reader)
-			if err != nil {
+		if data.ptr != nil { //将数据写入c++的byte[]中
+			switch t := stream.Reader.(type) {
+			case *net.Buffers:
+				totalSize := 0
+				count := len(*t)
+				for i := stream.Index; i < count; i++ {
+					buffer := (*t)[i]
+					size := len(buffer)
+					dst := unsafe.Pointer(uintptr(unsafe.Pointer(data.ptr)) + uintptr(totalSize))
+					C.memcpy(dst, unsafe.Pointer(&buffer[0]), C.size_t(size))
+					totalSize += size
+				}
+				if copySize != totalSize {
+					slog.Debug("拷贝大小发生错误", slog.Int("通道", channelId), slog.Int("目标大小", copySize), slog.Int("实际大小", totalSize),
+						slog.Int("流偏移", stream.Offset), slog.Int("流大小", stream.Size), slog.Int("上层缓冲区大小", bufferMaxSize))
+				}
+			case *bytes.Buffer:
+				buffer := t.Bytes()
+				dst := unsafe.Pointer(data.ptr)
+				C.memcpy(dst, unsafe.Pointer(&buffer[stream.Offset]), C.size_t(copySize))
+			case io.WriterTo: //所有实现写入的，直接写 ,todo: 这边一直报错，有问题，使用bytes.buffer直接拿指针处理,代码复杂度也更低
+				slog.Error("未支持的数据格式")
+				return C.ErrorBuffer
+				//writer := &CWriter{Ptr: unsafe.Pointer(data.ptr), CopySize: copySize, BufferOffset: stream.Offset}
+				//count, err := t.WriteTo(writer)
+				//if err != nil {
+				//	slog.Debug("写入目标对象时发生错误", slog.Int("通道", channelId), slog.Int("目标大小", copySize), slog.Int64("实际大小", count),
+				//		slog.Int("流偏移", stream.Offset), slog.Int("流大小", stream.Size), slog.Int("上层缓冲区大小", bufferMaxSize))
+				//	return C.ErrorBuffer
+				//}
+				//if channelId == 2 {
+				//	slog.Debug("写入目标对象成功", slog.Int("通道", channelId), slog.Int("目标大小", copySize), slog.Int64("实际大小", count),
+				//		slog.Int("流偏移", stream.Offset), slog.Int("流大小", stream.Size), slog.Int("上层缓冲区大小", bufferMaxSize))
+				//}
+				//copySize = int(count) //将实际写入的数量更新给offset，以实现继续读取的功能
+			case io.Reader: //用来兜底
+				slog.Error("未支持的数据格式")
+				return C.ErrorBuffer
+			default: //对一维数组进行支持或普通reader进行支持 主要是 bytes.Reader
+				slog.Error("未支持的数据格式")
 				return C.ErrorBuffer
 			}
-			data.ptr = (*C.char)(unsafe.Pointer(C.CBytes(buffer)))
+		} else { //将整个数据提交给c++
+			slog.Error("请在上层分配缓存交换区大小")
+			//buffer, err := io.ReadAll(stream.Reader)
+			//if err != nil {
+			//	return C.ErrorBuffer
+			//}
+			//data.ptr = (*C.char)(unsafe.Pointer(C.CBytes(buffer)))
+			return C.ErrorParam
 		}
 		data.len = C.int(copySize)
 		stream.Offset += copySize
@@ -421,7 +454,7 @@ func ClientChannelReceive(chnIdx C.int, data *C.NetworkData) C.int {
 	//bufferMaxSize := int(data.len)
 	//copySize := min(bufferSize-buffer.Offset, bufferMaxSize) //修改成根据缓冲区大小来读取数据
 	//if copySize > 0 {
-	//	C.memcpy(unsafe.Pointer(data.ptr), unsafe.Pointer(&buffer.Data[buffer.Offset]), C.size_t(copySize))
+	//	C.memcpy(unsafe.Pointer(data.Ptr), unsafe.Pointer(&buffer.Data[buffer.Offset]), C.size_t(copySize))
 	//	data.len = C.int(copySize)
 	//	buffer.Offset += copySize
 	//}
@@ -681,7 +714,7 @@ func ServerSocketReceive(data *C.ClientData) C.int {
 		if err != nil && err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return C.ErrorBuffer // 读取失败
 		}
-		//C.memcpy(unsafe.Pointer(data.ptr), unsafe.Pointer(&buffer.Data[buffer.Offset]), C.size_t(copySize))
+		//C.memcpy(unsafe.Pointer(data.Ptr), unsafe.Pointer(&buffer.Data[buffer.Offset]), C.size_t(copySize))
 	} else { //将整个数据提交给c++
 		buffer, err := io.ReadAll(currentStream.Reader)
 		if err != nil {
@@ -699,11 +732,11 @@ func ServerSocketReceive(data *C.ClientData) C.int {
 	//if bufferMaxSize == -1 { //为支持零拷贝，这里提供外部提供-1缓冲区长度的支持
 	//	bufferMaxSize = bufferSize
 	//	copySize := min(bufferSize-currentBuffer.Offset, bufferMaxSize) //考虑到外部输入可能书写不严谨，零拷贝支持提供剩余的缓存
-	//	data.ptr = (*C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(&currentBuffer.Data[0])) + uintptr(currentBuffer.Offset)))
+	//	data.Ptr = (*C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(&currentBuffer.Data[0])) + uintptr(currentBuffer.Offset)))
 	//	data.len = C.int(copySize)
 	//} else {
 	//	copySize := min(bufferSize-currentBuffer.Offset, bufferMaxSize) //修改成根据缓冲区大小来读取数据
-	//	C.memcpy(unsafe.Pointer(data.ptr), unsafe.Pointer(uintptr(unsafe.Pointer(&currentBuffer.Data[0]))+uintptr(currentBuffer.Offset)), C.size_t(copySize))
+	//	C.memcpy(unsafe.Pointer(data.Ptr), unsafe.Pointer(uintptr(unsafe.Pointer(&currentBuffer.Data[0]))+uintptr(currentBuffer.Offset)), C.size_t(copySize))
 	//	data.len = C.int(copySize)
 	//}
 	//currentBuffer.Offset += int(data.len)
@@ -752,11 +785,11 @@ func ServerSocketChannelReceive(clientId *C.char, chnIdx C.int, data *C.NetworkD
 	//if bufferMaxSize == -1 { //为支持零拷贝，这里提供外部提供-1缓冲区长度的支持
 	//	bufferMaxSize = bufferSize
 	//	copySize := min(bufferSize-buffer.Offset, bufferMaxSize) //考虑到外部输入可能书写不严谨，零拷贝支持提供剩余的缓存
-	//	data.ptr = (*C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(&buffer.Data[0])) + uintptr(buffer.Offset)))
+	//	data.Ptr = (*C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(&buffer.Data[0])) + uintptr(buffer.Offset)))
 	//	data.len = C.int(copySize)
 	//} else {
 	//	copySize := min(bufferSize-buffer.Offset, bufferMaxSize) //修改成根据缓冲区大小来读取数据
-	//	C.memcpy(unsafe.Pointer(data.ptr), unsafe.Pointer(uintptr(unsafe.Pointer(&buffer.Data[0]))+uintptr(buffer.Offset)), C.size_t(copySize))
+	//	C.memcpy(unsafe.Pointer(data.Ptr), unsafe.Pointer(uintptr(unsafe.Pointer(&buffer.Data[0]))+uintptr(buffer.Offset)), C.size_t(copySize))
 	//	data.len = C.int(copySize)
 	//}
 	//buffer.Offset += int(data.len)
@@ -964,7 +997,7 @@ func SetOnWebSocketMessageCallback(callback C.MessageCallback) {
 							go func() {
 								serverCtx.StartListenWithConn(func(sock *network.Socket) {
 									slog.Debug("客户端断开连接：", slog.String("id", sock.Id))
-								}, nil)
+								}, nil, false)
 							}()
 						} else {
 							slog.Warn("接入ice时，因条件不满足而中断！")

@@ -216,7 +216,7 @@ func (mgr *ManagePlatform) ListenAgentConnect(onAcceptSocket, onDisconnect netwo
 					mgr.OnAgentServerCreated(agent)
 				}
 				agent.Server.OnAcceptSocket = onAcceptSocket
-				go agent.Server.StartListenWithConn(onDisconnect, agent.Socket.Conn)
+				go agent.Server.StartListenWithConn(onDisconnect, agent.Socket.Conn, true)
 				mgr.Agents[proxyInfo.Idx] = agent //连接成功即可
 				slog.Debug("代理服务创建成功！", slog.Int("idx", proxyInfo.Idx))
 			}

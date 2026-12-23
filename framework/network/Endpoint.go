@@ -2,16 +2,25 @@ package network
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"github.com/DeleteElf/zero-net/framework"
+	"github.com/DeleteElf/zero-net/framework/utils"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/qlogwriter"
-	"golang.org/x/net/ipv4"
-	"golang.org/x/net/ipv6"
 	"log/slog"
 	"net"
+	"reflect"
 	"time"
+)
+
+const (
+	DSCPDefault = 0  // CS0 (尽力而为)
+	DSCPCS1     = 8  // 低优先级数据
+	DSCPAF11    = 10 // 高吞吐数据
+	DSCPAF21    = 18 // 信令/控制 (ICE 推荐)
+	DSCPAF31    = 26 // 实时交互
+	DSCPAF41    = 34 // 视频流
+	DSCPEF      = 46 // 语音流 (最高)
 )
 
 type Endpoint struct {
@@ -31,26 +40,23 @@ type Endpoint struct {
 // 46 (0xB8 >> 2) -> EF (Expedited Forwarding, 极速高优先级，常用于实时音视频/串流)
 // 34 (0x88 >> 2) -> AF41 (高优先级数据)
 // 注意：SetTOS 传入的是原始 8 位 IPv4 ToS 字节，DSCP 占据高 6 位，因此需要左移 2 位
-func (p *Endpoint) SetDSCP(conn net.PacketConn, dscp int) error {
+func (p *Endpoint) SetDSCP(conn net.PacketConn, dscp int) (*net.UDPConn, error) {
 	if conn != nil {
-		slog.Debug("正在为连接接设置qos")
-		if dscp < 0 || dscp > 63 {
-			return fmt.Errorf("setDSCP: DSCP 值 %d 超出 0..63", dscp)
+		switch t := conn.(type) {
+		case *net.UDPConn:
+			if err := utils.SetDSCP(t, dscp); err != nil {
+				return nil, err
+			}
+			slog.Debug("设置qos成功！")
+			return t, nil
+		case *IcePacketConn: //我们自定义的
+			//ice我们在一开始直接创建的，不需要再处理
+			//return nil, fmt.Errorf("无法直接使用ice.Conn,请在创建阶段就进行拦截构造！")
+		default:
+			return nil, fmt.Errorf("未支持的连接类型:%v", reflect.TypeOf(conn))
 		}
-		tos := dscp << 2
-		var errs []error
-		if err := ipv4.NewPacketConn(conn).SetTOS(tos); err != nil {
-			errs = append(errs, fmt.Errorf("警告: 设置 IPv4 DSCP 失败 (可能需要管理员权限或系统支持): %w", err))
-		}
-		if err := ipv6.NewPacketConn(conn).SetTrafficClass(tos); err != nil {
-			errs = append(errs, fmt.Errorf("警告: 设置 IPv6 DSCP 失败 (可能需要管理员权限或系统支持): %w", err))
-		}
-		if len(errs) == 2 {
-			return errors.Join(errs...)
-		}
-		slog.Debug("设置qos成功！")
 	}
-	return nil
+	return nil, nil
 }
 
 func (p *Endpoint) SetDefaultConfig() {

@@ -2,10 +2,11 @@ package server
 
 import (
 	"context"
+
 	"github.com/DeleteElf/zero-net/framework/network"
 	"github.com/DeleteElf/zero-net/framework/utils"
 	"github.com/quic-go/quic-go"
-	"golang.org/x/net/quic"
+
 	"log/slog"
 	"net"
 	"strings"
@@ -74,16 +75,18 @@ func (s *Server) OnClosed() error {
 }
 
 func (s *Server) StartListen(onDisconnect network.SocketCallbackFunc) {
-	s.StartListenWithConn(onDisconnect, nil)
+	s.StartListenWithConn(onDisconnect, nil, true)
 }
-func (s *Server) StartListenWithConn(onDisconnect network.SocketCallbackFunc, conn net.PacketConn) {
+func (s *Server) StartListenWithConn(onDisconnect network.SocketCallbackFunc, conn net.PacketConn, enableDSCP bool) {
 	if s.NetConn == nil {
 		s.NetConn = conn
 	}
-	err := s.SetDSCP(conn, 46)
-	if err != nil {
-		slog.Error("设置qos出错！", slog.Any("err", err))
-		return
+	if enableDSCP {
+		_, err := s.SetDSCP(conn, network.DSCPEF)
+		if err != nil {
+			slog.Error("设置qos出错！", slog.Any("err", err))
+			return
+		}
 	}
 	// 4. 构建 quic.Transport（复用刚刚创建的底层 conn）
 	tr := &quic.Transport{
@@ -91,8 +94,8 @@ func (s *Server) StartListenWithConn(onDisconnect network.SocketCallbackFunc, co
 	}
 	tlsConfig := utils.GenTLSConfig()
 	s.SetDefaultConfig()
+	var err error
 	s.listener, err = tr.Listen(tlsConfig, s.QuicConfig)
-
 	//s.listener, err = quic.Listen(s.NetConn, tlsConfig, quicConfig)
 	if err != nil {
 		slog.Error("启动服务监听发生错误！", slog.Any("err", err))
