@@ -63,7 +63,7 @@ func UpdateVersion(address, savePath string, callback func(message string)) {
 			if size > 0 { //文件大小为0，也跳过
 				filePath := utils.GetStringFromMap(obj, "path", "")
 				if len(filePath) > 0 { //文件路径为空也跳过
-					fileName := utils.CombinePath(savePath, strings.TrimPrefix(filePath, "CGTeamworkRH/"))
+					fileName := utils.CombinePath(savePath, strings.TrimPrefix(strings.TrimPrefix(filePath, "CGTeamworkRH/"), "CGTeamworkRD/"))
 					info, err1 := os.Stat(fileName)
 					needDownload := false
 					if err1 != nil {
