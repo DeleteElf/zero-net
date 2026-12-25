@@ -1059,18 +1059,23 @@ func UpdateVersion(url, savePath *C.char, callback C.MessageCallback) {
 }
 
 //export Download
-func Download(url, filename *C.char) C.Bool {
+func Download(url, filename *C.char) C.int {
 	success := version.Download(C.GoString(url), C.GoString(filename))
-	return C.Bool(success)
+	if success {
+		return C.True
+	}
+	return C.False
 }
 
 //export HttpGet
 func HttpGet(url, token *C.char, callback C.MessageCallback) {
 	data, err := network.HttpRequest(C.GoString(url), http.MethodGet, C.GoString(token), nil)
-	if err != nil {
-		callback(C.CString(err.Error()))
-	} else {
-		callback(C.CString(data))
+	if callback != nil {
+		if err != nil {
+			C.callMessageCallback(callback, C.CString(err.Error()))
+		} else {
+			C.callMessageCallback(callback, C.CString(string(data)))
+		}
 	}
 }
 
@@ -1078,10 +1083,12 @@ func HttpGet(url, token *C.char, callback C.MessageCallback) {
 func HttpPost(url, body, token *C.char, callback C.MessageCallback) {
 	requestData := bytes.NewBufferString(C.GoString(body))
 	data, err := network.HttpRequest(C.GoString(url), http.MethodPost, C.GoString(token), requestData)
-	if err != nil {
-		callback(C.CString(err.Error()))
-	} else {
-		callback(C.CString(data))
+	if callback != nil {
+		if err != nil {
+			C.callMessageCallback(callback, C.CString(err.Error()))
+		} else {
+			C.callMessageCallback(callback, C.CString(string(data)))
+		}
 	}
 }
 
