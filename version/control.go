@@ -1,22 +1,106 @@
 package version
 
 import (
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
-	"github.com/DeleteElf/zero-net/framework/network"
+	"github.com/DeleteElf/zero-net/framework/utils"
 )
 
-func UpdateVersion(version, savePath string, callback func()) {
+func callbackResult(result *utils.JsonObject, callback func(message string)) {
+	jsonString, err := utils.ToJsonString(result)
+	if err != nil {
+		return
+	}
+	callback(jsonString)
+}
 
+func UpdateVersion(address, savePath string, callback func(message string)) {
+	u, err := url.Parse(address)
+	result := utils.JsonObject{}
+	if err != nil || u == nil {
+		result["code"] = -1
+		result["msg"] = fmt.Sprintf("url地址[%s]配置错误", address)
+		callbackResult(&result, callback)
+	}
+	jsonFile := utils.CombinePath(savePath, "update.json")
+	success := Download(address, jsonFile) //这里每次都需要下载最新的，防止服务器版本发生变化
+
+	if !success {
+		result["code"] = -1
+		result["msg"] = "获取update.json失败！"
+		callbackResult(&result, callback)
+	}
+	updateJson := utils.JsonObject{}
+	err = utils.LoadJson(jsonFile, &updateJson)
+	if err != nil {
+		result["code"] = -1
+		result["msg"] = "加载update.json失败！"
+		callbackResult(&result, callback)
+		return
+	}
+	files := updateJson["files"].([]interface{})
+	if len(files) == 0 {
+		result["code"] = -1
+		result["msg"] = "从update.json加载的待更新文件列表数为0！"
+		callbackResult(&result, callback)
+		return
+	}
+	serverPath := updateJson["path"].(string)
+	u.Path = serverPath
+	u.RawQuery = ""
+	u.Fragment = ""
+	for _, file := range files {
+		obj := file.(map[string]any)
+		if obj["action"].(string) != "delete" { //delete标记的跳过
+			size := utils.GetNumberFromMap[int64](obj, "size", 0)
+			if size > 0 { //文件大小为0，也跳过
+				filePath := utils.GetStringFromMap(obj, "path", "")
+				if len(filePath) > 0 { //文件路径为空也跳过
+					fileName := utils.CombinePath(savePath, strings.TrimPrefix(filePath, "CGTeamworkRH/"))
+					info, err1 := os.Stat(fileName)
+					needDownload := false
+					if err1 != nil {
+						if os.IsNotExist(err1) { //文件不存在
+							needDownload = true
+						} else {
+							slog.Error("文件下载时发生错误", slog.String(fileName, err1.Error()))
+							continue
+						}
+					} else if info.Size() != size {
+						needDownload = true
+					}
+					if needDownload {
+						remoteUrl := utils.CombinePath(u.String(), filePath)
+						Download(remoteUrl, fileName)
+					}
+				}
+			}
+		}
+	}
+	result["code"] = 0
+	result["msg"] = "新版本已经下载到临时目录"
+	callbackResult(&result, callback)
 }
 
 func Download(url, filename string) bool {
-	data, err := network.HttpRequest(url, http.MethodGet, "", nil)
+	resp, err := http.Get(url)
 	if err != nil {
 		slog.Error("文件下载失败", slog.String(url, err.Error()))
+		return false
+	}
+	defer func(Body io.ReadCloser) {
+		_ = Body.Close()
+	}(resp.Body)
+	// ✅ 加上状态码检查
+	if resp.StatusCode != http.StatusOK {
+		slog.Error("下载失败，状态码异常", slog.Int(url, resp.StatusCode))
 		return false
 	}
 	dir := filepath.Dir(filename) // 从路径提取目录部分
@@ -32,7 +116,7 @@ func Download(url, filename string) bool {
 	defer func(f *os.File) {
 		_ = f.Close()
 	}(f)
-	wrote, err := f.Write(data)
+	wrote, err := io.Copy(f, resp.Body)
 	if err != nil {
 		slog.Error("写入文件发生错误", slog.String(filename, err.Error()))
 		return false

@@ -1051,9 +1051,9 @@ func SetOnWebSocketDisconnectedCallback(callback C.MessageCallback) {
 
 //export UpdateVersion
 func UpdateVersion(url, savePath *C.char, callback C.MessageCallback) {
-	version.UpdateVersion(C.GoString(url), C.GoString(savePath), func() {
+	version.UpdateVersion(C.GoString(url), C.GoString(savePath), func(msg string) {
 		if callback != nil {
-			C.callMessageCallback(callback, C.CString("completed"))
+			C.callMessageCallback(callback, C.CString(msg))
 		}
 	})
 }
