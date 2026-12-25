@@ -28,30 +28,37 @@ func UpdateVersion(address, savePath string, callback func(message string)) {
 	result := utils.JsonObject{}
 	if err != nil || u == nil {
 		result["code"] = -1
-		result["msg"] = fmt.Sprintf("url地址[%s]配置错误", address)
+		result["message"] = fmt.Sprintf("url地址[%s]配置错误", address)
 		callbackResult(&result, callback)
+		return
 	}
 	jsonFile := utils.CombinePath(savePath, "update.json")
 	success := Download(address, jsonFile) //这里每次都需要下载最新的，防止服务器版本发生变化
 
 	if !success {
 		result["code"] = -1
-		result["msg"] = "获取update.json失败！"
+		result["message"] = "获取update.json失败！"
 		callbackResult(&result, callback)
+		return
 	}
 	updateJson := utils.JsonObject{}
 	err = utils.LoadJson(jsonFile, &updateJson)
 	if err != nil {
 		result["code"] = -1
-		result["msg"] = "加载update.json失败！"
+		result["message"] = "加载update.json失败！"
 		callbackResult(&result, callback)
+		return
+	}
+	code := utils.GetNumberFromMap(updateJson, "code", 0)
+	if code != 0 {
+		callbackResult(&updateJson, callback)
 		return
 	}
 	data := utils.GetJsonObjectFromMap(updateJson, "data", utils.JsonObject{})
 	files := utils.GetJsonArrayFromMap(data, "files", utils.JsonArray{})
 	if len(files) == 0 {
 		result["code"] = -1
-		result["msg"] = "从update.json加载的待更新文件列表数为0！"
+		result["message"] = "从update.json加载的待更新文件列表数为0！"
 		callbackResult(&result, callback)
 		return
 	}
@@ -88,7 +95,7 @@ func UpdateVersion(address, savePath string, callback func(message string)) {
 	}
 	result["code"] = 0
 	result["force"] = utils.GetNumberFromMap(data, "force", 0)
-	result["msg"] = "新版本已经下载到临时目录"
+	result["message"] = "新版本已经下载到临时目录"
 	callbackResult(&result, callback)
 }
 
