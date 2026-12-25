@@ -1,6 +1,7 @@
 package version
 
 import (
+	"crypto/tls"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/DeleteElf/zero-net/framework/utils"
 )
@@ -45,15 +47,15 @@ func UpdateVersion(address, savePath string, callback func(message string)) {
 		callbackResult(&result, callback)
 		return
 	}
-	files := updateJson["files"].([]interface{})
+	data := utils.GetJsonObjectFromMap(updateJson, "data", utils.JsonObject{})
+	files := utils.GetJsonArrayFromMap(data, "files", utils.JsonArray{})
 	if len(files) == 0 {
 		result["code"] = -1
 		result["msg"] = "从update.json加载的待更新文件列表数为0！"
 		callbackResult(&result, callback)
 		return
 	}
-	serverPath := updateJson["path"].(string)
-	u.Path = serverPath
+	u.Path = utils.GetStringFromMap(data, "path", "")
 	u.RawQuery = ""
 	u.Fragment = ""
 	for _, file := range files {
@@ -90,7 +92,15 @@ func UpdateVersion(address, savePath string, callback func(message string)) {
 }
 
 func Download(url, filename string) bool {
-	resp, err := http.Get(url)
+	httpClient := &http.Client{
+		Timeout: 30 * time.Minute,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: true, // ⚠️ 跳过证书校验
+			},
+		},
+	}
+	resp, err := httpClient.Get(url)
 	if err != nil {
 		slog.Error("文件下载失败", slog.String(url, err.Error()))
 		return false
