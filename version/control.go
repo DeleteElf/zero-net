@@ -87,6 +87,7 @@ func UpdateVersion(address, savePath string, callback func(message string)) {
 		}
 	}
 	result["code"] = 0
+	result["force"] = utils.GetNumberFromMap(data, "force", 0)
 	result["msg"] = "新版本已经下载到临时目录"
 	callbackResult(&result, callback)
 }
