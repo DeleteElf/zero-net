@@ -155,6 +155,10 @@ void SetOnWebSocketMessageCallback(MessageCallback callback);
 void SetOnWebSocketConnectedCallback(MessageCallback callback);
 void SetOnWebSocketDisconnectedCallback(MessageCallback callback);
 
+bool UpdateVersion(char* url,MessageCallback callback);
+bool Download(char* url,char* filename);
+void HttpGet(char* url,char* token,MessageCallback callback);
+void HttpPost(char* url,char* body,char* token,MessageCallback callback);
 #ifdef __cplusplus
 }
 #endif

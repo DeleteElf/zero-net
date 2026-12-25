@@ -31,3 +31,8 @@ EXPORTS
     SetOnWebSocketMessageCallback
     SetOnWebSocketConnectedCallback
     SetOnWebSocketDisconnectedCallback
+
+    UpdateVersion
+    Download
+    HttpGet
+    HttpPost

@@ -11,6 +11,16 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"reflect"
+	"strings"
+	"time"
+	"unsafe"
+
 	"github.com/DeleteElf/zero-net/agent"
 	"github.com/DeleteElf/zero-net/client"
 	"github.com/DeleteElf/zero-net/framework"
@@ -18,14 +28,6 @@ import (
 	"github.com/DeleteElf/zero-net/framework/utils"
 	"github.com/DeleteElf/zero-net/server"
 	"github.com/DeleteElf/zero-net/websocket"
-	"io"
-	"log/slog"
-	"net"
-	"net/http"
-	"reflect"
-	"strings"
-	"time"
-	"unsafe"
 )
 
 func FromBytes(data *C.NetworkData) []byte {
@@ -1041,6 +1043,42 @@ func SetOnWebSocketDisconnectedCallback(callback C.MessageCallback) {
 			}
 		}
 	}
+}
+
+//endregion
+
+// region http相关
+
+//export UpdateVersion
+func UpdateVersion(url *C.char, callback C.MessageCallback) {
+
+}
+
+//export Download
+func Download(url, filename *C.char) bool {
+	urlStr := C.GoString(url)
+	data, err := network.HttpRequest(urlStr, http.MethodGet, "", nil)
+	if err != nil {
+		return false
+	}
+	filenameStr := C.GoString(filename)
+	f, err := os.Create(filenameStr)
+	if err != nil {
+		slog.Error("文件下载失败", slog.String("错误", err.Error()))
+	}
+	defer f.Close()
+	f.Write(data)
+	return true
+}
+
+//export HttpGet
+func HttpGet(url, token *C.char, callback C.MessageCallback) {
+
+}
+
+//export HttpPost
+func HttpPost(url, body, token *C.char, callback C.MessageCallback) {
+
 }
 
 //endregion

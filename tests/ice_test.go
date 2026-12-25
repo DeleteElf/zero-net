@@ -2,15 +2,16 @@ package tests
 
 import (
 	"bytes"
+	"log/slog"
+	"net/http"
+	"testing"
+	"time"
+
 	"github.com/DeleteElf/zero-net/client"
 	"github.com/DeleteElf/zero-net/framework/network"
 	"github.com/DeleteElf/zero-net/framework/utils"
 	"github.com/DeleteElf/zero-net/server"
 	"github.com/DeleteElf/zero-net/websocket"
-	"log/slog"
-	"net/http"
-	"testing"
-	"time"
 )
 
 func TestIceClient(t *testing.T) {
@@ -36,7 +37,7 @@ func TestIceClient(t *testing.T) {
 				conn, addr := cli.PunchHole(answer["sdp"].(string), 30*time.Second, false)
 				err = cli.ConnectToNet(3, conn, addr, func(sock *network.Socket) {
 					slog.Debug("socket已经断开===》！", slog.String("id", sock.Id))
-				}) //ConnectByIce(conn, addr)
+				}, true) //ConnectByIce(conn, addr)
 				if err != nil {
 					slog.Info("连接失败！", slog.Any("err", err))
 					return
@@ -135,7 +136,7 @@ func TestIceServer(t *testing.T) {
 					go func() {
 						testServer.StartListenWithConn(func(sock *network.Socket) {
 							slog.Debug("客户端断开连接：", slog.String("id", sock.Id))
-						}, conn)
+						}, conn, true)
 					}()
 				}
 				break
