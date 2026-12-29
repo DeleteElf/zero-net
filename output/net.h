@@ -156,6 +156,7 @@ void SetOnWebSocketConnectedCallback(MessageCallback callback);
 void SetOnWebSocketDisconnectedCallback(MessageCallback callback);
 
 void UpdateVersion(char* url,char* savePath,MessageCallback callback);
+void DownloadNewVersion(char* url,char* savePath,MessageCallback callback);
 int Download(char* url,char* filename);
 void HttpGet(char* url,char* token,MessageCallback callback);
 void HttpPost(char* url,char* body,char* token,MessageCallback callback);

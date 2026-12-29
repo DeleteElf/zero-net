@@ -1058,6 +1058,15 @@ func UpdateVersion(url, savePath *C.char, callback C.MessageCallback) {
 	})
 }
 
+//export DownloadNewVersion
+func DownloadNewVersion(url, savePath *C.char, callback C.MessageCallback) {
+	go version.DownloadNewVersion(C.GoString(url), C.GoString(savePath), func(msg string) {
+		if callback != nil {
+			C.callMessageCallback(callback, C.CString(msg))
+		}
+	})
+}
+
 //export Download
 func Download(url, filename *C.char) C.int {
 	success := version.Download(C.GoString(url), C.GoString(filename))

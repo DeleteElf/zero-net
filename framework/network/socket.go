@@ -73,6 +73,7 @@ type Socket struct {
 	framework.CloseableObject
 	StreamChannelOperating
 	channelEditLock       sync.Mutex
+	sleepSendLock         sync.Mutex
 	StreamConfigs         []StreamConfig
 	PacketPool            *sync.Pool
 	FecLimitPacketSize    int
@@ -163,12 +164,16 @@ func (s *Socket) CreateChannels() {
 				}
 			}
 		}
+		go s.StreamChannels[i].HandleDataCache() //执行来自udp的数据缓存
 	}
 }
 
 // HandleChannelStream 从通道接收流的数据
 func (s *Socket) HandleChannelStream(channelId int, stream *quic.Stream) {
-	s.StreamChannels[channelId].HandleStreamData(stream)
+	channel := s.GetChannel(channelId)
+	if channel != nil {
+		channel.HandleStreamData(stream)
+	}
 }
 
 //func (s *Socket) ReceiveDataToBuffer(channelId int) (bool, error) {
@@ -188,11 +193,9 @@ func (s *Socket) ReceiveDataToStreamReader(channelId int) (bool, error) {
 	if len(s.StreamChannels) == 0 {
 		return false, errors.New("当前socket的通道数为0！")
 	}
-	if channelId >= s.ChannelCount {
-		return false, errors.New("超过通道允许范围！")
-	}
-	if s.StreamChannels[channelId] != nil {
-		return s.StreamChannels[channelId].ReceiveDataToStreamReader(), nil
+	channel := s.GetChannel(channelId)
+	if channel != nil {
+		return channel.ReceiveDataToStreamReader(), nil
 	}
 	return false, errors.New("通道未初始化！")
 }
@@ -201,37 +204,34 @@ func (s *Socket) Send(channelId int, data []byte) (bool, error) {
 	if s.IsClosed() {
 		return false, errors.New("socket is closed")
 	}
-	if channelId >= s.ChannelCount {
-		return false, errors.New("超过通道允许范围！")
-	}
-	if len(s.StreamChannels) == 0 || s.StreamChannels[channelId] == nil {
+	if len(s.StreamChannels) == 0 {
 		return false, errors.New("通道未初始化！")
 	}
-	channel := s.StreamChannels[channelId]
-	config := s.StreamConfigs[channelId]
-	if config.FecEnableLevel != FecDisabled && len(data) > s.FecLimitPacketSize {
-		return s.SendFecDatagram(channelId, data)
-	} else {
+	channel := s.GetChannel(channelId)
+	if channel != nil {
+		config := s.StreamConfigs[channelId]
+		if config.FecEnableLevel != FecDisabled && len(data) > s.FecLimitPacketSize {
+			return s.SendFecDatagram(channelId, data)
+		}
 		return channel.Send(data)
 	}
+	return false, nil
 }
 
 func (s *Socket) Ping(channelId int) (bool, error) {
 	if s.IsClosed() {
 		return false, nil
 	}
-	if channelId >= s.ChannelCount {
-		return false, errors.New("超过通道允许范围！")
-	}
-	if s.StreamChannels[channelId] == nil {
-		return false, errors.New("通道未初始化！")
+	channel := s.GetChannel(channelId)
+	if channel == nil {
+		return false, nil
 	}
 	ping := map[string]interface{}{
 		"action": "ping",
 		"from":   "host",
 	}
 	data, _ := utils.ToJsonByte(ping)
-	return s.StreamChannels[channelId].Send(data)
+	return channel.Send(data)
 }
 
 func (s *Socket) CreatePacketPool(mtuSize uint16) *sync.Pool {
@@ -271,17 +271,86 @@ func (s *Socket) HandleChannelStreamDatagram() {
 			return
 		}
 		data := make([]byte, len(rawBuffer))
-		copy(data, rawBuffer)    //深拷贝数据（Copy）
-		s.GetFecDecodeInfo(data) //持续接收数据
+		copy(data, rawBuffer) //深拷贝数据（Copy）
+		s.switchChannel(data)
+	}
+}
+
+func (s *Socket) GetChannel(channelId int) *StreamChannel {
+	s.channelEditLock.Lock()
+	defer s.channelEditLock.Unlock()
+	if channelId >= 0 && channelId < len(s.StreamChannels) {
+		return s.StreamChannels[channelId]
+	}
+	return nil
+}
+
+func (s *Socket) switchChannel(data []byte) {
+	channelId := -1
+	size := len(data)
+	if size <= RtpHeaderLength {
+		slog.Debug("收到无效的 Datagram：长度小于等于 12 字节", slog.Int("len", size), slog.Any("data", data))
+		return
+	}
+	switch data[0] {
+	case RtpHeader:
+		if data[1] == AudioHeader || data[1] == AudioDynamicHeader { //音频数据包
+			channelId = 1
+		} else {
+			slog.Debug("未支持的rtp 音频数据包")
+			return
+		}
+	case VideoHeader:
+		if size <= VideoHeaderLength {
+			slog.Debug("收到无效的video rtp数据包", slog.Int("len", size), slog.Any("data", data))
+			return
+		}
+		if data[1] != 0 {
+			slog.Debug("未支持的rtp 视频数据包")
+			return
+		}
+		fecInfo := binary.LittleEndian.Uint32(data[28:])
+		channelId = int(uint8(fecInfo & 0xF)) // channelId: 占 4 位
+	case CustomFecHeader:
+		if size <= FecPacketHeaderLength {
+			slog.Debug("收到无效的fec数据包", slog.Int("len", size), slog.Any("data", data))
+			return
+		}
+		channelId = int(data[2])
+		if data[1] != CustomMessageType {
+			slog.Debug("收到无效的Datagram！", slog.Any("channelId", channelId),
+				slog.Any("头信息", data[0]), slog.Any("消息类型", data[1]))
+			return
+		}
+	default:
+		slog.Debug("未知数据包，丢弃", slog.Any("data", data))
+		return
+	}
+	sc := s.GetChannel(channelId)
+	if sc != nil {
+		defer func() { // 安全发送：满了丢弃，关了不 panic
+			if r := recover(); r != nil {
+				slog.Warn("向已关闭的 DataCache 发送被忽略", slog.Any("panic", r))
+			}
+		}()
+		select {
+		case sc.DataCache <- data:
+		default:
+			slog.Warn("FEC 队列满，丢包", slog.Any("channel", channelId))
+		}
 	}
 }
 
 func (s *Socket) InitFecParam(channelId int) error {
+	channel := s.GetChannel(channelId)
+	if channel == nil {
+		return nil
+	}
 	config := &s.StreamConfigs[channelId]
 	if config.FecEnableLevel != FecDisabled {
 		if config.Type == Audio { //音频大约一个数据包是640大小，我们直接塞进一个里面
 			total := config.DataShards + config.ParityShards
-			packetizer := s.StreamChannels[channelId].Packetizers[0]
+			packetizer := channel.Packetizers[0]
 			packetizer.SharedShards = make([][]byte, total)
 			packetizer.ParityShards = make([][]byte, config.ParityShards)
 			for i := uint8(0); i < config.ParityShards; i++ {
@@ -289,10 +358,10 @@ func (s *Socket) InitFecParam(channelId int) error {
 			}
 			slog.Debug("音频奇偶校验缓存已经分配！")
 			//这里需要注意，分组从1开始，音频并没有实际使用frameIndex，给个随意数字即可
-			s.StreamChannels[channelId].Depacketizers[0].JumpToNextGroup(40, 40) //音频前40个可能会比屏幕更早出来，我们直接跳过，丢弃
+			channel.Depacketizers[0].JumpToNextGroup(40, 40) //音频前40个可能会比屏幕更早出来，我们直接跳过，丢弃
 		}
 	}
-	s.StreamChannels[channelId].Level = config.FecEnableLevel //传递控制级别进入
+	channel.Level = config.FecEnableLevel //传递控制级别进入
 	return nil
 }
 
@@ -305,178 +374,15 @@ func (s *Socket) UpdateFecParam(channelId int, dataShards, parityShards uint8) e
 	return nil
 }
 
-func (s *Socket) GetFecDecodeInfo(data []byte) *FecPacket {
-	size := len(data)
-	if size <= RtpHeaderLength {
-		slog.Debug("收到无效的 Datagram：长度小于等于 12 字节", slog.Int("len", size), slog.Any("data", data))
-		return nil
-	}
-	packet := &FecPacket{}
-	packet.Header.BlockCount = 1 //大部分都是1个分块
-	packet.Header.Header = data[0]
-	packet.Header.Type = data[1]
-	switch data[0] {
-	case RtpHeader:
-		if data[1] == AudioHeader || data[1] == AudioDynamicHeader { //音频数据包
-			//因为仅仅使用rtp packet来包装发送的数据，因此很多内容都是属于约定写死的内容
-			//音频数据较小，不需要分块，且没有关键帧
-			packet.Header.ChannelId = 1
-			packet.Header.DataShards = 4
-			packet.Header.ParityShards = 2
-			packet.Header.SequenceNumber = binary.BigEndian.Uint16(data[2:])
-			if data[1] == AudioDynamicHeader {
-				if size <= AudioHeaderLength {
-					slog.Debug("音频数据包大小错误", slog.Int("len", size), slog.Any("data", data))
-					return nil
-				}
-
-				packet.Header.HeaderSize = AudioHeaderLength
-				fecShardIndex := data[12]
-				packet.Header.ShardIdx = fecShardIndex + packet.Header.DataShards
-				packet.Header.GroupIdx = uint8(uint64(packet.Header.SequenceNumber-uint16(fecShardIndex)-1)/uint64(packet.Header.DataShards)) + 1
-			} else {
-				packet.Header.HeaderSize = RtpHeaderLength
-				packet.Header.ShardIdx = uint8(packet.Header.SequenceNumber % uint16(packet.Header.DataShards))
-				packet.Header.GroupIdx = uint8(uint64(packet.Header.SequenceNumber)/uint64(packet.Header.DataShards)) + 1
-			}
-			packet.HeaderRaw = data[:packet.Header.HeaderSize]
-			packet.Header.Length = uint16(size - int(packet.Header.HeaderSize))
-			packet.Header.Timestamp = binary.BigEndian.Uint32(data[4:])
-			packet.Header.Ssrc = uint8(binary.BigEndian.Uint32(data[8:]))
-			packet.Header.FrameIndex = uint32(packet.Header.SequenceNumber)
-			packet.Payload = data
-			packet.Header.Total = uint32(packet.Header.Length) * uint32(packet.Header.DataShards)
-		} else {
-			slog.Debug("未支持的rtp 音频数据包")
-			return nil
-		}
-	case VideoHeader:
-		if size <= VideoHeaderLength {
-			slog.Debug("收到无效的video rtp数据包", slog.Int("len", size), slog.Any("data", data))
-			return nil
-		}
-		if packet.Header.Type != 0 {
-			slog.Debug("未支持的rtp 视频数据包")
-			return nil
-		}
-		packet.HeaderRaw = data[:VideoHeaderLength]
-		fecInfo := binary.LittleEndian.Uint32(data[28:])
-		packet.Header.ChannelId = uint8(fecInfo & 0xF) // channelId: 占 4 位
-		if packet.Header.ChannelId < 0 || packet.Header.ChannelId >= uint8(s.ChannelCount) {
-			slog.Debug("收到无效的 Datagram：通道超出范围！", slog.Any("ChannelId", packet.Header.ChannelId))
-			return nil
-		}
-		packet.Header.Ssrc = uint8(binary.BigEndian.Uint32(data[8:])) //读取通道数据
-		if packet.Header.Ssrc > 1 {                                   //暂时不支持更大的
-			slog.Debug("无效的ssrc", slog.Any("ssrc", packet.Header.Ssrc))
-			return nil
-		}
-		packet.Header.SequenceNumber = binary.BigEndian.Uint16(data[2:])
-		packet.Header.Timestamp = binary.BigEndian.Uint32(data[4:])
-		packet.Header.GroupIdx = data[16] //  uint64(binary.BigEndian.Uint32(data[16:]))
-		packet.Header.FrameIndex = binary.LittleEndian.Uint32(data[20:])
-		//if packet.Header.FrameIndex < 10 {
-		//	slog.Debug("打印前10个frameIndex", slog.Any("frameIndex", packet.Header.FrameIndex))
-		//}
-		//(blockIndex << 4) | ((fec_blocks_needed - 1) << 6);
-		packet.Header.BlockCount = (data[27] >> 6) + 1
-		packet.Header.BlockIdx = data[27] >> 4 & 0x3
-		fecPercentage := uint8((fecInfo >> 4) & 0x7F)
-		packet.Header.ShardIdx = uint8((fecInfo >> 12) & 0xFF)
-		packet.Header.DataShards = uint8((fecInfo >> 22) & 0xFF)
-		packet.Header.ParityShards = uint8(utils.Ceil(uint64(packet.Header.DataShards)*uint64(fecPercentage), 100))
-		packet.Header.HeaderSize = VideoHeaderLength
-		packet.Payload = data
-		packet.Header.Length = uint16(size - int(packet.Header.HeaderSize))
-		packet.Header.Total = binary.BigEndian.Uint32(data[12:]) //新版本从服务端的数据包即可获取总长度，fec重组后，可以精准处理
-		packet.Header.Idr = uint8(fecInfo >> 11 & 0x1)           //idr 1 位
-	case CustomFecHeader:
-		if size <= FecPacketHeaderLength {
-			slog.Debug("收到无效的fec数据包", slog.Int("len", size), slog.Any("data", data))
-			return nil
-		}
-		if packet.Header.Type != CustomMessageType {
-			slog.Debug("收到无效的Datagram！", slog.Any("ChannelId", packet.Header.ChannelId),
-				slog.Any("头信息", packet.Header.Header), slog.Any("消息类型", packet.Header.Type))
-			return nil
-		}
-		packet.HeaderRaw = data[:FecPacketHeaderLength]
-
-		packet.Header.ChannelId = data[2]
-		packet.Header.Ssrc = data[3]
-		packet.Header.FrameIndex = binary.BigEndian.Uint32(data[4:])
-		packet.Header.SequenceNumber = binary.BigEndian.Uint16(data[8:])
-		packet.Header.Idr = data[10]
-		packet.Header.BlockIdx = data[11]
-		packet.Header.GroupIdx = data[12]
-		packet.Header.ShardIdx = data[13]
-		packet.Header.DataShards = data[14]
-		packet.Header.ParityShards = data[15]
-		packet.Header.Timestamp = binary.BigEndian.Uint32(data[16:])
-		packet.Header.Total = binary.BigEndian.Uint32(data[20:])
-		packet.Header.Length = binary.BigEndian.Uint16(data[14:])
-		packet.Payload = data
-		packet.Header.BlockCount = data[26]
-		packet.Header.HeaderSize = data[27]
-
-	default:
-		slog.Debug("未知数据包，丢弃", slog.Any("data", packet.Payload))
-		return nil
-	}
-	//校验数据，数据长度大于整个数据包长度，校验不通过
-	//数据长度+头长度 不等于数据包长度，校验不通过，这个只有自定义的fec数据包支持
-	if size <= int(packet.Header.Length) || int(packet.Header.Length)+int(packet.Header.HeaderSize) != size {
-		slog.Debug("数据长度不一致，丢弃！", slog.Any("channel", packet.Header.ChannelId),
-			slog.Any("ssrc", packet.Header.Ssrc),
-			slog.Any("groupId", packet.Header.GroupIdx),
-			slog.Any("shardIndex", packet.Header.ShardIdx),
-			slog.Any("targetLength", packet.Header.Length),
-			slog.Int("shardDataLength", len(packet.Payload[packet.Header.HeaderSize:])))
-		return nil
-	}
-	//检查解包器是否存在
-	sc := s.StreamChannels[packet.Header.ChannelId]
-	if sc == nil {
-		return nil
-	}
-	depacketizer, exists := sc.Depacketizers[packet.Header.Ssrc]
-	if !exists {
-		depacketizer = NewDepacketizer(sc) //实时创建第2个ssrc之后的解包器
-		sc.Depacketizers[packet.Header.Ssrc] = depacketizer
-	}
-	//检查是否是否需要丢弃
-	if utils.IsBefore8(packet.Header.GroupIdx, depacketizer.CurrentGroupId) { //已经解包成功的Id就不要了
-		//slog.Debug("收到更早的数据分组数据，丢弃", slog.Any("channel", packet.Header.ChannelId),
-		//	slog.Any("currentGroupIndex", depacketizer.CurrentGroupId),
-		//	slog.Any("packetGroupIndex", packet.Header.GroupIdx))
-		return nil
-	}
-	if packet.Payload[0] == VideoHeader && packet.Header.Idr == 1 { //如果是 关键帧，则移动当前数据到本帧，并丢弃前面的数据,执行追帧
-		if depacketizer.WaitingForIdrFrame && packet.Header.BlockIdx == 0 {
-			slog.Debug("收到关键帧，正在执行追帧！", slog.Any("ssrc", packet.Header.Ssrc), slog.Any("目标帧", packet.Header.FrameIndex))
-			depacketizer.WaitingForIdrFrame = false
-		}
-		depacketizer.JumpToNextPacket(packet)
-	}
-	if packet.Payload == nil || len(packet.Payload) < 70 {
-		slog.Debug("数据长度错误，判定网络掉包，数据损坏，丢弃", slog.Any("data", packet.Payload))
-		return nil
-	}
-	isValid := packet.Payload[0] == RtpHeader || packet.Payload[0] == VideoHeader || packet.Payload[0] == CustomFecHeader
-	if isValid { //合法的数据包才加入
-		depacketizer.RtpAddPacket(packet) //加入到对应的解包器中
-		return packet
-	}
-	return nil
-}
-
 func (s *Socket) SafeWaitMillisecond(timeout time.Duration) {
-	s.channelEditLock.Lock()
-	if s.LastSendTime.Add(timeout).After(time.Now()) {
-		time.Sleep(time.Millisecond)
-	}
+	s.sleepSendLock.Lock()
+	waitUntil := s.LastSendTime.Add(timeout)
 	s.LastSendTime = time.Now()
-	s.channelEditLock.Unlock()
+	s.sleepSendLock.Unlock()
+	// 锁外等待，不阻塞其他通道
+	if d := time.Until(waitUntil); d > 0 {
+		time.Sleep(d)
+	}
 }
 
 func (s *Socket) SendFecDatagram(channelId int, data []byte) (bool, error) {
@@ -485,7 +391,10 @@ func (s *Socket) SendFecDatagram(channelId int, data []byte) (bool, error) {
 		slog.Warn("发送的数据包大小超过 351900")
 		return false, nil
 	}
-	channel := s.StreamChannels[channelId]
+	channel := s.GetChannel(channelId)
+	if channel == nil {
+		return false, nil
+	}
 	config := &s.StreamConfigs[channelId]
 	//主要执行逻辑是将数据放入分片中
 	switch s.StreamConfigs[channelId].Type {
@@ -493,7 +402,9 @@ func (s *Socket) SendFecDatagram(channelId int, data []byte) (bool, error) {
 		//另外，因为是一个一个发的，所以要保留其数据包头
 		sequenceNumber := binary.BigEndian.Uint16(data[2:]) //取出序列号
 		index := uint8(sequenceNumber % uint16(config.DataShards))
+		channel.packetizerLock.Lock()
 		packetizer := channel.Packetizers[0]
+		channel.packetizerLock.Unlock()
 		packetizer.SharedShards[index] = data[RtpHeaderLength:dataSize]
 		if data[0] != RtpHeader {
 			slog.Debug("发送的数据包不是合格的rtp包,audio data")
@@ -546,12 +457,14 @@ func (s *Socket) SendFecDatagram(channelId int, data []byte) (bool, error) {
 		idrData := int(fecInfo >> 11 & 0x1)
 		lowSeq := binary.LittleEndian.Uint32(data[16:20]) >> 8
 		ssrc := uint8(binary.BigEndian.Uint32(data[8:])) //bits.ReverseBytes32(firstPacketHeader.Rtp.Ssrc)
+		channel.packetizerLock.Lock()
 		packetizer, exists := channel.Packetizers[ssrc]
 		if !exists {
 			packetizer = NewPacketizer()
 			channel.Packetizers[ssrc] = packetizer
 		}
 		packetizer.PacketIndex += 1
+		channel.packetizerLock.Unlock()
 
 		pad := length%blockSize != 0 //是否需要补零
 		dataShards := uint8(utils.Ceil(length, blockSize))
@@ -593,8 +506,8 @@ func (s *Socket) SendFecDatagram(channelId int, data []byte) (bool, error) {
 				copy(buffer[i][:VideoHeaderLength], buffer[0][:VideoHeaderLength]) //拷贝头部数据
 				binary.LittleEndian.PutUint32(buffer[i][28:],
 					uint32(dataShards)<<22|uint32(i)<<12|uint32(idrData)<<11|uint32(fecPercentage)<<4|uint32(channelId)) //FecInfo 增加idr信息、通道信息
-				binary.BigEndian.PutUint16(buffer[i][2:], uint16(lowSeq+uint32(i)))                                      //SequenceNumber
-				binary.LittleEndian.PutUint32(buffer[i][16:], (lowSeq+uint32(i))<<8)                                     //streamPacketIndex 这个也需要变化
+				binary.BigEndian.PutUint16(buffer[i][2:], uint16(lowSeq+uint32(i)))  //SequenceNumber
+				binary.LittleEndian.PutUint32(buffer[i][16:], (lowSeq+uint32(i))<<8) //streamPacketIndex 这个也需要变化
 				buffer[i][16] = packetizer.PacketIndex
 				buffer[i][24] = 0
 				buffer[i][26] = 0
@@ -629,11 +542,13 @@ func (s *Socket) SendFecDatagram(channelId int, data []byte) (bool, error) {
 			}
 		}
 	default: //数据分割模式
+		channel.packetizerLock.Lock()
 		packetizer, exists := channel.Packetizers[0]
 		if !exists {
 			packetizer = NewPacketizer()
 			channel.Packetizers[0] = packetizer
 		}
+		channel.packetizerLock.Unlock()
 		packetizer.FrameIndex += 1
 		cfg := s.StreamConfigs[channelId]
 		maxPayloadSize := int(cfg.FecPacketSize - FecPacketHeaderLength)
@@ -675,7 +590,7 @@ func (s *Socket) sendFecShardDatagramByHeader(header *FecPacketHeader, data []by
 
 func (s *Socket) sendFecShardDatagram(channelId, ssrc, idr uint8, sequenceNumber uint16, frameIndex uint32,
 	blockIndex, groupIndex, shardIndex, dataShards, parityShards uint8, total uint32, data []byte) error {
-	slog.Debug("使用自定义fec发送消息", slog.Any("channelId", channelId), slog.Any("ssrc", ssrc), slog.Any("data", data), slog.Any("sequenceNumber", sequenceNumber))
+	//slog.Debug("使用自定义fec发送消息", slog.Any("channelId", channelId), slog.Any("ssrc", ssrc), slog.Any("sequenceNumber", sequenceNumber))
 	length := len(data)
 	size := FecPacketHeaderLength + length
 	// 1. 从 Pool 获取一块已有的内存 (0 分配)
@@ -704,6 +619,6 @@ func (s *Socket) sendFecShardDatagram(channelId, ssrc, idr uint8, sequenceNumber
 
 	err := s.Conn.SendDatagram(buf[:size])
 	s.PacketPool.Put(bufPtr) // 函数结束归还 Pool
-	slog.Debug("使用自定义fec发送消息成功！")
+	//slog.Debug("使用自定义fec发送消息成功！")
 	return err
 }

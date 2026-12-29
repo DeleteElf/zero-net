@@ -2,7 +2,6 @@ package version
 
 import (
 	"crypto/tls"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,28 +23,54 @@ func callbackResult(result *utils.JsonObject, callback func(message string)) {
 }
 
 func UpdateVersion(address, savePath string, callback func(message string)) {
+	resp, err := http.Get(address)
+	result := utils.JsonObject{}
+	if err != nil {
+		result["code"] = -1
+		result["message"] = "获取版本更新信息失败！"
+		callbackResult(&result, callback)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		result["code"] = resp.StatusCode
+		result["message"] = "获取版本更新信息失败！"
+		callbackResult(&result, callback)
+		return
+	}
+	if len(savePath) == 0 { //如果没有要求存储，则直接返回结果
+		// 读取响应体为 string
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			result["code"] = -1
+			result["message"] = "获取版本更新信息时，取响应内容失败！"
+			callbackResult(&result, callback)
+			return
+		}
+		// 传递原始 JSON 字符串
+		callback(string(body))
+	} else {
+		filename := utils.CombinePath(savePath, "update.json")
+		success := SaveFile(filename, resp.Body)
+		if !success {
+			result["code"] = -1
+			result["message"] = "获取版本更新信息时，保存文件失败！"
+			callbackResult(&result, callback)
+			return
+		}
+		go DownloadNewVersion(address, savePath, callback)
+	}
+}
+
+func DownloadNewVersion(address, savePath string, callback func(message string)) {
 	u, err := url.Parse(address)
 	result := utils.JsonObject{}
-	if err != nil || u == nil {
-		result["code"] = -1
-		result["message"] = fmt.Sprintf("url地址[%s]配置错误", address)
-		callbackResult(&result, callback)
-		return
-	}
 	jsonFile := utils.CombinePath(savePath, "update.json")
-	success := Download(address, jsonFile) //这里每次都需要下载最新的，防止服务器版本发生变化
-
-	if !success {
-		result["code"] = -1
-		result["message"] = "获取update.json失败！"
-		callbackResult(&result, callback)
-		return
-	}
 	updateJson := utils.JsonObject{}
 	err = utils.LoadJson(jsonFile, &updateJson)
 	if err != nil {
 		result["code"] = -1
-		result["message"] = "加载update.json失败！"
+		result["message"] = "加载update.json失败:" + jsonFile
 		callbackResult(&result, callback)
 		return
 	}
@@ -121,6 +146,10 @@ func Download(url, filename string) bool {
 		slog.Error("下载失败，状态码异常", slog.Int(url, resp.StatusCode))
 		return false
 	}
+	return SaveFile(filename, resp.Body)
+}
+
+func SaveFile(filename string, src io.Reader) bool {
 	dir := filepath.Dir(filename) // 从路径提取目录部分
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		slog.Error("创建目录失败", slog.String(filename, err.Error()))
@@ -134,7 +163,7 @@ func Download(url, filename string) bool {
 	defer func(f *os.File) {
 		_ = f.Close()
 	}(f)
-	wrote, err := io.Copy(f, resp.Body)
+	wrote, err := io.Copy(f, src)
 	if err != nil {
 		slog.Error("写入文件发生错误", slog.String(filename, err.Error()))
 		return false

@@ -33,6 +33,7 @@ EXPORTS
     SetOnWebSocketDisconnectedCallback
 
     UpdateVersion
+    DownloadNewVersion
     Download
     HttpGet
     HttpPost
