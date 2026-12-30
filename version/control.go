@@ -22,12 +22,25 @@ func callbackResult(result *utils.JsonObject, callback func(message string)) {
 	callback(jsonString)
 }
 
+func GetHttpClient() *http.Client {
+	httpClient := &http.Client{
+		Timeout: 30 * time.Minute,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: true, // ⚠️ 跳过证书校验
+			},
+		},
+	}
+	return httpClient
+}
+
 func UpdateVersion(address, savePath string, callback func(message string)) {
-	resp, err := http.Get(address)
+	//slog.Info("Updating version", slog.String(address, savePath))
+	resp, err := GetHttpClient().Get(address)
 	result := utils.JsonObject{}
 	if err != nil {
 		result["code"] = -1
-		result["message"] = "获取版本更新信息失败！"
+		result["message"] = "获取版本更新信息失败:" + err.Error()
 		callbackResult(&result, callback)
 		return
 	}
@@ -125,15 +138,7 @@ func DownloadNewVersion(address, savePath string, callback func(message string))
 }
 
 func Download(url, filename string) bool {
-	httpClient := &http.Client{
-		Timeout: 30 * time.Minute,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: true, // ⚠️ 跳过证书校验
-			},
-		},
-	}
-	resp, err := httpClient.Get(url)
+	resp, err := GetHttpClient().Get(url)
 	if err != nil {
 		slog.Error("文件下载失败", slog.String(url, err.Error()))
 		return false
