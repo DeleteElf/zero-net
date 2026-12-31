@@ -47,10 +47,11 @@ func SetSocketDSCP(fd uintptr, dscp int) error {
 	if e := SetSockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_TOS, tos); e != nil {
 		errs = append(errs, fmt.Errorf("警告: 设置 IPv4 DSCP 失败 (可能需要管理员权限或系统支持): %w", e))
 	}
-	//0x1d, // IPV6_TCLASS = 29 on Linux, but better use constant
-	if e := SetSockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_TCLASS, tos); e != nil {
-		errs = append(errs, fmt.Errorf("警告: 设置 IPv6 DSCP 失败 (可能需要管理员权限或系统支持): %w", e))
-	}
+	_ = SetSockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_TCLASS, tos)
+	////0x1d, // IPV6_TCLASS = 29 on Linux, but better use constant
+	//if e := SetSockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_TCLASS, tos); e != nil {
+	//	errs = append(errs, fmt.Errorf("警告: 设置 IPv6 DSCP 失败 (可能需要管理员权限或系统支持): %w", e))
+	//}
 	return errors.Join(errs...)
 }
 
